@@ -14,7 +14,12 @@ load_dotenv()
 # Configuration
 # ----------------------------
 
-raw_urls = os.getenv("HEALTH_URLS", "")
+# Combine HEALTH_URLS and any HEALTH_URLS_* groups (e.g. HEALTH_URLS_DATACULTR)
+raw_urls = ",".join(
+    value
+    for key, value in os.environ.items()
+    if key == "HEALTH_URLS" or key.startswith("HEALTH_URLS_")
+)
 SLACK_WEBHOOK = os.getenv("SLACK_WEBHOOK_URL", "").strip()
 CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL", "180"))
 
@@ -124,23 +129,48 @@ def check_health(env, name, url):
     try:
         BASIC_AUTH_USER = os.getenv("BASIC_AUTH_USER")
         BASIC_AUTH_PASS = os.getenv("BASIC_AUTH_PASS")
+        NGINX_AUTH_USER = os.getenv("NGINX_AUTH_USER")
+        NGINX_AUTH_PASS = os.getenv("NGINX_AUTH_PASS")
+        NGINX_AUTH_URLS = [
+            u.strip() for u in os.getenv("NGINX_AUTH_URLS", "").split(",") if u.strip()
+        ]
 
         # Default credentials for all services
         auth_user = BASIC_AUTH_USER
         auth_pass = BASIC_AUTH_PASS
 
-        # Use separate credentials for Elasticsearch
+        # Use separate credentials for Elasticsearch / Kibana / explicit Nginx auth URLs
         if "elastic.odyssey.zone" in url:
             auth_user = os.getenv("ELASTIC_USER")
             auth_pass = os.getenv("ELASTIC_PASS")
         elif "elk.wrtual.in" in url:
             auth_user = os.getenv("KIBANA_SYSTEM_USER")
             auth_pass = os.getenv("KIBANA_SYSTEM_PASS")
+        elif any(nginx_url in url for nginx_url in NGINX_AUTH_URLS):
+            auth_user = NGINX_AUTH_USER
+            auth_pass = NGINX_AUTH_PASS
+
+        auth = (auth_user, auth_pass) if auth_user and auth_pass else None
+
         response = session.get(
             url,
             timeout=(5, 10),
-            auth=(auth_user, auth_pass)
+            auth=auth
         )
+
+        # Fallback to Nginx Basic Auth on 401 if dedicated Nginx credentials are configured
+        if (
+            response.status_code == 401
+            and NGINX_AUTH_USER
+            and NGINX_AUTH_PASS
+            and auth != (NGINX_AUTH_USER, NGINX_AUTH_PASS)
+        ):
+            response = session.get(
+                url,
+                timeout=(5, 10),
+                auth=(NGINX_AUTH_USER, NGINX_AUTH_PASS)
+            )
+
         elapsed = round(time.time() - start, 2)
 
         body = response.text.strip()
